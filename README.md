@@ -29,8 +29,9 @@ Press a key to jump / q or Esc to close
 ```
 
 - **Keycap badges**: each pane's key is shown on a colored badge. Agent panes
-  are colored, shell panes are gray. Badges shrink to fit small panes and stay
-  the same size across the map.
+  are colored, shell panes are gray. The key is drawn in dark or light text,
+  whichever reads better on the badge color, so dark custom colors work too.
+  Badges shrink to fit small panes and stay the same size across the map.
 - **Current pane stands out**: a tinted background, a heavy border and a `●`
   in its title; the other panes are dimmed.
 - **Pane titles**: a pane's title (its Herdr label), when set, is shown on its
