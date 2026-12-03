@@ -33,7 +33,8 @@ def bg(rgb):
 
 
 GREEN_RGB = (158, 206, 106)
-BADGE_TEXT_RGB = (17, 24, 39)  # text on colored badges
+BADGE_TEXT_RGB = (17, 24, 39)  # text on light colored badges
+BADGE_LIGHT_TEXT_RGB = (249, 250, 251)  # text on dark colored badges
 # Colors derived from the terminal's background/foreground (see use_terminal_colors).
 # These defaults assume a dark terminal and are used if the terminal does not answer.
 BASE_RGB = (17, 24, 39)
@@ -224,6 +225,28 @@ def accent(info, focused):
     return (SHELL_RGB or FG_RGB) if focused else None
 
 
+def luminance(rgb):
+    """WCAG relative luminance of an sRGB color: 0 for black, 1 for white."""
+
+    def linear(c):
+        c /= 255
+        return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+
+    r, g, b = (linear(c) for c in rgb)
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+
+def contrast(a, b):
+    hi, lo = sorted((luminance(a), luminance(b)), reverse=True)
+    return (hi + 0.05) / (lo + 0.05)
+
+
+def badge_text(rgb):
+    """Dark or light text, whichever reads better on a badge of this color."""
+    choices = (BADGE_TEXT_RGB, BADGE_LIGHT_TEXT_RGB)
+    return max(choices, key=lambda text: contrast(rgb, text))
+
+
 def mix(rgb, amount, base=None):
     """Blend rgb into base (the terminal background); 0 gives base, 1 gives rgb."""
     return tuple(round(b + (c - b) * amount) for c, b in zip(rgb, base or BASE_RGB))
@@ -376,9 +399,9 @@ def draw(panes, labels, area, infos):
         if not rgb:
             badge_rgb, badge_text_rgb = IDLE_BADGE_RGB, IDLE_BADGE_TEXT_RGB
         elif info.get("agent"):
-            badge_rgb, badge_text_rgb = rgb, BADGE_TEXT_RGB
+            badge_rgb, badge_text_rgb = rgb, badge_text(rgb)
         else:  # focused shell pane; the default foreground-colored badge gets background-colored text
-            badge_rgb, badge_text_rgb = rgb, BADGE_TEXT_RGB if SHELL_RGB else BASE_RGB
+            badge_rgb, badge_text_rgb = rgb, badge_text(rgb) if SHELL_RGB else BASE_RGB
         badge_style = BOLD + bg(badge_rgb) + fg(badge_text_rgb)
         inner_w, inner_h = x1 - x0 - 1, y1 - y0 - 1
         cx = (x0 + x1) // 2
