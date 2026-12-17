@@ -387,12 +387,22 @@ def draw(panes, labels, area, infos):
             put(x1, y, v_, c)
         for x, y, ch in ((x0, y0, tl), (x1, y0, tr), (x0, y1, bl), (x1, y1, br)):
             put(x, y, ch, c)
-        # border heading: the pane's own title, with a dot on the focused pane
+        # border heading: the pane id and its own title, with a dot on the focused pane.
+        # The id comes first so a narrow pane cuts the title, not the id; when even
+        # the id does not fit, drop its workspace part (the same for every pane here).
         name = sanitize(info.get("label") or "").strip()
         prefix = "● " if focused else ""
         room = x1 - x0 - 3  # cells between the corner padding
-        if name and room - 2 - len(prefix) >= 1:
-            put_text(x0 + 2, y0, f" {prefix}{fit(name, room - 2 - len(prefix))} ", c)
+        avail = room - 2 - len(prefix)
+        pane_id = sanitize(p["pane_id"])
+        if display_width(pane_id) > avail:
+            pane_id = pane_id.rpartition(":")[2]
+        # add the title only if at least "x…" of it fits after the id and " · "
+        with_name = f"{pane_id} · {name}"
+        fits_name = name and (display_width(with_name) <= avail or display_width(pane_id) + 5 <= avail)
+        heading = with_name if fits_name else pane_id
+        if display_width(pane_id) <= avail:
+            put_text(x0 + 2, y0, f" {prefix}{fit(heading, avail)} ", c)
         elif focused and room >= 3:
             put_text(x0 + 2, y0, " ● ", c)
 

@@ -34,8 +34,8 @@ Press a key to jump / q or Esc to close
   Badges shrink to fit small panes and stay the same size across the map.
 - **Current pane stands out**: a tinted background, a heavy border and a `●`
   in its title; the other panes are dimmed.
-- **Pane titles**: a pane's title (its Herdr label), when set, is shown on its
-  top border.
+- **Pane IDs and titles**: a pane's ID (like `w1:p2`) and, when set, its
+  title (its Herdr label) are shown on its top border, as `w1:p2 · title`.
 - **Agent info**: agent panes show the agent name and session title; shell
   panes show the working directory.
 - **Your colors**: pick one color for all agents, or a color per agent
