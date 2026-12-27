@@ -22,11 +22,15 @@ MAX_TIMEOUT = 100_000_000  # macOS select() rejects larger timeouts with EINVAL
 CLOSE_KEYS = ("q", "\x1b", "\x03")  # q, Esc, Ctrl-C
 HERDR_TIMEOUT = 5  # seconds to wait for the Herdr CLI / socket to respond
 ESC_DELAY = 0.05  # seconds to wait after ESC to tell the Esc key from a terminal reply
+REPLY_DELAY = 0.5  # the same, for an ESC inside a reply, which is probably its terminator
 HINTS = ("Press a key to jump / q or Esc to close", "Key: jump / q: close", "q: close")
 
 # Replies to the OSC 10/11 color queries: complete, and cut off partway.
 COLOR_REPLY = re.compile(r"\x1b\]1[01];[^\x07\x1b]*(?:\x07|\x1b\\)")
-PARTIAL_REPLY = re.compile(r"\x1b\][0-9a-fA-F;:/rgb]*")
+PARTIAL_REPLY = re.compile(r"\x1b\][0-9a-fA-F;:/rgb]{0,32}")  # longer than any real reply
+
+# Emoji modifiers whose width depends on the terminal: emoji style, skin tones, joiners.
+EMOJI_MODIFIERS = re.compile("[\ufe0f\U0001f3fb-\U0001f3ff]|\u200d(?=[\u2190-\u2bff\U0001f000-\U0001faff])")
 
 
 def fg(rgb):
@@ -213,10 +217,15 @@ def display_width(text):
 def sanitize(text):
     """Replace control characters (newline, ESC, BEL, ...) so they can't reach the terminal.
 
-    Also composes decomposed text, such as macOS file names, into single characters.
+    Also makes the display width predictable: composes decomposed text (such as macOS
+    file names), and drops emoji modifiers and invisible format characters.
     """
-    text = unicodedata.normalize("NFC", text)
-    return "".join("?" if unicodedata.category(ch) == "Cc" else ch for ch in text)
+    text = EMOJI_MODIFIERS.sub("", unicodedata.normalize("NFC", text))
+    return "".join(
+        "?" if unicodedata.category(ch) == "Cc" else ch
+        for ch in text
+        if unicodedata.category(ch) != "Cf" or ch in "\u200c\u200d"  # joiners shape some scripts
+    )
 
 
 def fit(text, width):
@@ -314,7 +323,7 @@ def read_key(fd, buf, timeout):
         # A lone ESC is the Esc key unless more of a reply follows right away.
         wait = max(0, end - time.monotonic())
         if rest:
-            wait = min(wait, ESC_DELAY)
+            wait = min(wait, REPLY_DELAY if partial else ESC_DELAY)
         if not select.select([fd], [], [], wait)[0]:
             return rest
         data = os.read(fd, 1024)
@@ -355,7 +364,7 @@ def keycap_text(mark, labels):
 
 def pane_for_key(key, labels, panes):
     """The pane a key selects; its other case works too when that is not a label itself."""
-    if not key or key in CLOSE_KEYS:
+    if len(key) != 1 or not "!" <= key <= "~" or key in CLOSE_KEYS:
         return None
     index = labels.find(key)
     if index < 0:
@@ -373,14 +382,35 @@ def describe(info):
     return ["~" + cwd[len(home):] if cwd == home or cwd.startswith(home + os.sep) else cwd]
 
 
+def scale_edges(spans, size, cells):
+    """Map pane edges on one axis from 0..size to 0..cells.
+
+    Edges keep their order and every (start, end) span gets at least one cell, so
+    panes never overlap or vanish, as long as there are enough cells for all of them.
+    """
+    edges = sorted({edge for span in spans for edge in span})
+    pos = {}
+    low = 0
+    for edge in edges:
+        low = max([low, edge * cells // size] + [pos[a] + 1 for a, b in spans if b == edge])
+        pos[edge] = low
+    high = cells
+    for edge in reversed(edges):  # push back whatever ran past the end
+        high = min([high, pos[edge]] + [pos[b] - 1 for a, b in spans if a == edge])
+        pos[edge] = high
+    return pos
+
+
 def draw(panes, labels, area, infos):
     try:
         cols, rows = os.get_terminal_size(sys.stdout.fileno())  # cheaper than importing shutil
     except OSError:
         cols, rows = 80, 24
     rows -= 1  # last line is the hint
-    sx = cols / area["width"]
-    sy = rows / area["height"]
+    spans_x = [(p["rect"]["x"] - area["x"], p["rect"]["x"] - area["x"] + p["rect"]["width"]) for p in panes]
+    spans_y = [(p["rect"]["y"] - area["y"], p["rect"]["y"] - area["y"] + p["rect"]["height"]) for p in panes]
+    map_x = scale_edges(spans_x, area["width"], cols)
+    map_y = scale_edges(spans_y, area["height"], rows)
     grid = [[" "] * cols for _ in range(rows)]
     color = [[None] * cols for _ in range(rows)]
     tint = [[""] * cols for _ in range(rows)]  # background of the focused pane
@@ -407,11 +437,8 @@ def draw(panes, labels, area, infos):
     boxes = []
     for i, p in enumerate(panes):
         mark = keycap_text(labels[i], labels) if i < len(labels) else ""  # no key left: no badge
-        r = p["rect"]
-        x0 = int((r["x"] - area["x"]) * sx)
-        y0 = int((r["y"] - area["y"]) * sy)
-        x1 = max(x0, int((r["x"] - area["x"] + r["width"]) * sx) - 1)
-        y1 = max(y0, int((r["y"] - area["y"] + r["height"]) * sy) - 1)
+        x0, x1 = map_x[spans_x[i][0]], map_x[spans_x[i][1]] - 1
+        y0, y1 = map_y[spans_y[i][0]], map_y[spans_y[i][1]] - 1
         info = infos.get(p["pane_id"], {})
         boxes.append((mark, p, info, x0, y0, x1, y1, label_layouts(mark or " ", describe(info))))
 
@@ -472,7 +499,7 @@ def draw(panes, labels, area, infos):
             pane_id = pane_id.rpartition(":")[2]
         # add the title only if at least one character of it fits after the id and " · "
         title = fit(name, avail - display_width(pane_id) - 3)
-        heading = f"{pane_id} · {title}" if title not in ("", "…") else pane_id
+        heading = f"{pane_id} · {title}" if title and (title == name or title != "…") else pane_id
         if y1 == y0:
             pass  # the only row is for the key
         elif display_width(pane_id) <= avail:
