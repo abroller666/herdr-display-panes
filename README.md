@@ -36,7 +36,10 @@ Press a key to jump / q or Esc to close
   in its title; the other panes are dimmed.
 - **Pane IDs and titles**: a pane's ID (like `w1:p2`) and, when set, its
   title (its Herdr label) are shown on its top border, as `w1:p2 · title`.
-  Narrow panes cut or drop the title, then shorten the ID to `p2`.
+  Narrow panes cut or drop the title, then shorten the ID to `p2`; very small
+  ones show only the key. Emoji are simplified (`⚠️` as `⚠`, no skin tones).
+- **Small popups**: if the panes do not all fit on the map, a plain list of
+  keys and panes is shown instead.
 - **Agent info**: agent panes show the agent name and session title; shell
   panes show the working directory.
 - **Your colors**: pick one color for all agents, or a color per agent

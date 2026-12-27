@@ -27,7 +27,8 @@ HINTS = ("Press a key to jump / q or Esc to close", "Key: jump / q: close", "q: 
 
 # Replies to the OSC 10/11 color queries: complete, and cut off partway.
 COLOR_REPLY = re.compile(r"\x1b\]1[01];[^\x07\x1b]*(?:\x07|\x1b\\)")
-PARTIAL_REPLY = re.compile(r"\x1b\][0-9a-fA-F;:/rgb]{0,32}")  # longer than any real reply
+PARTIAL_REPLY = re.compile(r"\x1b\][0-9a-fA-F;:/rgb]*")
+MAX_PARTIAL = 32  # characters of an unfinished reply to hold; longer than any real reply
 
 # Emoji modifiers whose width depends on the terminal: emoji style, skin tones, joiners.
 EMOJI_MODIFIERS = re.compile("[\ufe0f\U0001f3fb-\U0001f3ff]|\u200d(?=[\u2190-\u2bff\U0001f000-\U0001faff])")
@@ -314,19 +315,25 @@ def read_key(fd, buf, timeout):
     Color replies that arrive late are skipped, so they are never taken for keys.
     """
     end = time.monotonic() + timeout
+    polled = False
     while True:
         buf = COLOR_REPLY.sub("", buf)
         partial = PARTIAL_REPLY.match(buf)
         rest = buf[partial.end():] if partial else buf
         if rest and rest != "\x1b":
             return rest[0]
+        if partial:  # drop the excess rather than taking it for keys
+            buf = partial.group()[:MAX_PARTIAL] + rest
         # A lone ESC is the Esc key unless more of a reply follows right away.
         wait = max(0, end - time.monotonic())
+        if polled and not wait:
+            return rest
         if rest:
             wait = min(wait, REPLY_DELAY if partial else ESC_DELAY)
         if not select.select([fd], [], [], wait)[0]:
             return rest
         data = os.read(fd, 1024)
+        polled = True
         if not data:
             return rest
         buf += data.decode(errors="ignore")
@@ -382,23 +389,47 @@ def describe(info):
     return ["~" + cwd[len(home):] if cwd == home or cwd.startswith(home + os.sep) else cwd]
 
 
-def scale_edges(spans, size, cells):
-    """Map pane edges on one axis from 0..size to 0..cells.
+def scale_axis(spans, cross, size, cells):
+    """Scale (start, end) spans on one axis from 0..size to 0..cells, each at least one cell.
 
-    Edges keep their order and every (start, end) span gets at least one cell, so
-    panes never overlap or vanish, as long as there are enough cells for all of them.
+    Only panes that share space on the other axis (cross) push each other along, so
+    the splits of one column do not affect the next. Starts below 0 mean no room.
     """
-    edges = sorted({edge for span in spans for edge in span})
-    pos = {}
-    low = 0
-    for edge in edges:
-        low = max([low, edge * cells // size] + [pos[a] + 1 for a, b in spans if b == edge])
-        pos[edge] = low
-    high = cells
-    for edge in reversed(edges):  # push back whatever ran past the end
-        high = min([high, pos[edge]] + [pos[b] - 1 for a, b in spans if a == edge])
-        pos[edge] = high
-    return pos
+    order = sorted(range(len(spans)), key=lambda i: spans[i])
+    before = {i: [] for i in order}  # panes that must end before pane i starts
+    after = {i: [] for i in order}
+    for n, i in enumerate(order):
+        for j in order[n + 1:]:
+            if spans[i][1] <= spans[j][0] and cross[i][0] < cross[j][1] and cross[j][0] < cross[i][1]:
+                before[j].append(i)
+                after[i].append(j)
+    out = [[a * cells // size, b * cells // size] for a, b in spans]
+    for i in order:
+        out[i][0] = max([out[i][0]] + [out[j][1] for j in before[i]])
+        out[i][1] = max(out[i][1], out[i][0] + 1)
+    for i in reversed(order):  # push back whatever ran past the end
+        out[i][1] = min([out[i][1], cells] + [out[j][0] for j in after[i]])
+        out[i][0] = min(out[i][0], out[i][1] - 1)
+    return out
+
+
+def scale_panes(panes, area, cols, rows):
+    """Cells (x0, y0, x1, y1), inclusive, of each pane on the map.
+
+    Returns None when the panes do not all fit without overlapping.
+    """
+    rects = [p["rect"] for p in panes]
+    spans_x = [(r["x"] - area["x"], r["x"] - area["x"] + r["width"]) for r in rects]
+    spans_y = [(r["y"] - area["y"], r["y"] - area["y"] + r["height"]) for r in rects]
+    xs = scale_axis(spans_x, spans_y, area["width"], cols)
+    ys = scale_axis(spans_y, spans_x, area["height"], rows)
+    boxes = [(x0, y0, x1 - 1, y1 - 1) for (x0, x1), (y0, y1) in zip(xs, ys)]
+    for i, (x0, y0, x1, y1) in enumerate(boxes):
+        if x0 < 0 or y0 < 0:
+            return None
+        if any(x0 <= b[2] and b[0] <= x1 and y0 <= b[3] and b[1] <= y1 for b in boxes[:i]):
+            return None
+    return boxes
 
 
 def draw(panes, labels, area, infos):
@@ -407,10 +438,6 @@ def draw(panes, labels, area, infos):
     except OSError:
         cols, rows = 80, 24
     rows -= 1  # last line is the hint
-    spans_x = [(p["rect"]["x"] - area["x"], p["rect"]["x"] - area["x"] + p["rect"]["width"]) for p in panes]
-    spans_y = [(p["rect"]["y"] - area["y"], p["rect"]["y"] - area["y"] + p["rect"]["height"]) for p in panes]
-    map_x = scale_edges(spans_x, area["width"], cols)
-    map_y = scale_edges(spans_y, area["height"], rows)
     grid = [[" "] * cols for _ in range(rows)]
     color = [[None] * cols for _ in range(rows)]
     tint = [[""] * cols for _ in range(rows)]  # background of the focused pane
@@ -434,11 +461,28 @@ def draw(panes, labels, area, infos):
             base = x
             x += width
 
+    def draw_list():
+        """Plain list of keys and panes, in columns, for when the map does not fit."""
+        height = max(1, rows)
+        step = max(1, cols // max(1, -(-len(panes) // height)))
+        for i, p in enumerate(panes):
+            info = infos.get(p["pane_id"], {})
+            mark = keycap_text(labels[i], labels) if i < len(labels) else " "
+            name = sanitize(info.get("label") or describe(info)[0]).strip()
+            text = f"{mark} {'● ' if p['focused'] else ''}{sanitize(p['pane_id'])}" + (f" · {name}" if name else "")
+            rgb = accent(info, p["focused"]) or TEXT_RGB
+            # too narrow for more than the key: "A…" would not say anything
+            put_text(i // height * step, i % height, fit(text, step - 1) if step > 4 else mark,
+                     BOLD + fg(rgb) if p["focused"] else fg(rgb))
+
+    cells = scale_panes(panes, area, cols, rows)
+    if cells is None:
+        draw_list()
+
     boxes = []
-    for i, p in enumerate(panes):
+    for i, p in enumerate(panes if cells else []):
         mark = keycap_text(labels[i], labels) if i < len(labels) else ""  # no key left: no badge
-        x0, x1 = map_x[spans_x[i][0]], map_x[spans_x[i][1]] - 1
-        y0, y1 = map_y[spans_y[i][0]], map_y[spans_y[i][1]] - 1
+        x0, y0, x1, y1 = cells[i]
         info = infos.get(p["pane_id"], {})
         boxes.append((mark, p, info, x0, y0, x1, y1, label_layouts(mark or " ", describe(info))))
 
@@ -499,7 +543,8 @@ def draw(panes, labels, area, infos):
             pane_id = pane_id.rpartition(":")[2]
         # add the title only if at least one character of it fits after the id and " · "
         title = fit(name, avail - display_width(pane_id) - 3)
-        heading = f"{pane_id} · {title}" if title and (title == name or title != "…") else pane_id
+        kept = title if title == name else title[:-1]  # without the ellipsis
+        heading = f"{pane_id} · {title}" if display_width(kept) else pane_id
         if y1 == y0:
             pass  # the only row is for the key
         elif display_width(pane_id) <= avail:
