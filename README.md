@@ -36,6 +36,7 @@ Press a key to jump / q or Esc to close
   in its title; the other panes are dimmed.
 - **Pane IDs and titles**: a pane's ID (like `w1:p2`) and, when set, its
   title (its Herdr label) are shown on its top border, as `w1:p2 · title`.
+  Narrow panes cut or drop the title, then shorten the ID to `p2`.
 - **Agent info**: agent panes show the agent name and session title; shell
   panes show the working directory.
 - **Your colors**: pick one color for all agents, or a color per agent
@@ -94,7 +95,8 @@ Optional. Create `config.json` in the plugin config directory
 ```
 
 - `labels`: keys assigned to panes, top-left to bottom-right. Duplicates and
-  `q` are ignored. At most `len(labels)` panes get a label. Only printable
+  `q` are ignored. At most `len(labels)` panes get a label;
+  the rest are drawn without a key. Only printable
   ASCII characters without spaces (`!` … `~`) are supported; if `labels`
   contains anything else (e.g. non-ASCII or spaces), a warning is printed and
   the default labels are used.
